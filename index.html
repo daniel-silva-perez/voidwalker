@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VOIDWALKER — ASCII Raycaster</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+    color: #ccc;
+  }
+  #hud-top {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 960px;
+    padding: 8px 0;
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #555;
+  }
+  #screen {
+    border: 1px solid #222;
+    display: block;
+    line-height: 1.1;
+    font-size: clamp(6px, 0.9vw, 11px);
+    letter-spacing: 0.05em;
+    white-space: pre;
+    color: #c8c8c8;
+    text-shadow: 0 0 2px rgba(200,200,200,0.3);
+    image-rendering: pixelated;
+  }
+  #hud-bottom {
+    display: flex;
+    justify-content: center;
+    gap: 32px;
+    padding: 8px 0;
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #555;
+  }
+  #msg {
+    position: fixed;
+    bottom: 80px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #0ff;
+    font-size: 13px;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+    text-shadow: 0 0 10px #0ff;
+  }
+  #msg.show { opacity: 1; }
+  #overlay {
+    position: fixed;
+    inset: 0;
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    z-index: 99;
+  }
+  #overlay h1 {
+    font-size: clamp(20px, 5vw, 42px);
+    letter-spacing: 12px;
+    text-transform: uppercase;
+    font-weight: 300;
+    color: #fff;
+    text-shadow: 0 0 30px rgba(0,200,255,0.5);
+  }
+  #overlay .sub {
+    font-size: 11px;
+    letter-spacing: 4px;
+    color: #444;
+    text-transform: uppercase;
+  }
+  #overlay .controls {
+    margin-top: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #333;
+    letter-spacing: 2px;
+  }
+  .start-btn {
+    background: transparent;
+    border: 1px solid rgba(0,200,255,0.4);
+    color: #0df;
+    padding: 14px 40px;
+    border-radius: 24px;
+    cursor: pointer;
+    font-size: 12px;
+    letter-spacing: 5px;
+    text-transform: uppercase;
+    font-family: 'Courier New', monospace;
+    transition: all 0.3s;
+  }
+  .start-btn:hover {
+    background: rgba(0,200,255,0.1);
+    border-color: #0df;
+    box-shadow: 0 0 20px rgba(0,200,255,0.3);
+  }
+  .fog { color: #444; }
+  .wall { color: #d0d0d0; text-shadow: 0 0 3px rgba(200,200,200,0.4); }
+  .wall.dark { color: #888; }
+  .wall.dim  { color: #555; }
+  .floor { color: #222; }
+  .ceiling { color: #111; }
+  .npc { color: #f42; text-shadow: 0 0 6px #f42; }
+  .item { color: #ff0; text-shadow: 0 0 6px #ff0; }
+  .exit { color: #0f8; text-shadow: 0 0 8px #0f8; }
+  .enemy { color: #f00; text-shadow: 0 0 8px #f00; }
+  @keyframes flicker {
+    0%,100% { opacity: 1; }
+    50% { opacity: 0.95; }
+    75% { opacity: 0.98; }
+  }
+  #screen { animation: flicker 0.1s infinite; }
+</style>
+</head>
+<body>
+
+<div id="overlay">
+  <h1>VOIDWALKER</h1>
+  <div class="sub">Procedural Dungeon Raycaster</div>
+  <button class="start-btn" onclick="game.start()">Enter</button>
+  <div class="controls">
+    <span>W A S D — Move</span>
+    <span>Q / E — Turn</span>
+    <span>F — Search / Interact</span>
+    <span>M — Map</span>
+    <span>TAB — New Dungeon</span>
+  </div>
+</div>
+
+<div id="hud-top">
+  <span id="level-name">LEVEL 1</span>
+  <span id="hp-display">HP: ██████</span>
+  <span id="fps-display">-- FPS</span>
+</div>
+<div id="screen"></div>
+<div id="hud-bottom">
+  <span>WASD:Move Q/E:Turn F:Interact M:Map</span>
+</div>
+<div id="msg"></div>
+
+<script>
+const CHARS = ' .:;+=|§¡×▓░▒▓█';
+// Indexed by distance: 0=near, 8=far
+const WALL_LIGHTS = [1.0, 0.9, 0.78, 0.65, 0.5, 0.38, 0.25, 0.15, 0.08];
+const PALETTE = {
+  wall:  ['#e8e8e8','#c8c8c8','#a0a0a0','#787878','#585858','#404040','#282828','#181818','#0a0a0a'],
+  floor: ['#1a1a1a','#141414','#0e0e0e','#0a0a0a'],
+  ceil:  ['#0d0d0d','#090909','#060606','#030303'],
+  npc:   '#f42',
+  item:  '#ff0',
+  exit:  '#0f8',
+  enemy: '#f00',
+};
+
+// ─── Dungeon Generator ───────────────────────────────────────────────────────
+const rng = (() => {
+  let s = 42;
+  return { seed: n => s = n, rand: () => { s = (s * 1664525 + 1013904223) & 0xffffffff; return (s >>> 0) / 4294967296; } };
+})();
+
+function generateDungeon(w, h) {
+  rng.seed(Date.now() & 0xfffffff);
+  // Initialize filled
+  const map = Array.from({ length: h }, () => new Uint8Array(w).fill(1));
+  const rooms = [];
+
+  const numRooms = 6 + Math.floor(rng.rand() * 5);
+  const attempts = 200;
+
+  for (let a = 0; a < attempts && rooms.length < numRooms; a++) {
+    const rw = 4 + Math.floor(rng.rand() * 8);
+    const rh = 4 + Math.floor(rng.rand() * 8);
+    const rx = 1 + Math.floor(rng.rand() * (w - rw - 2));
+    const ry = 1 + Math.floor(rng.rand() * (h - rh - 2));
+
+    let ok = true;
+    for (const rm of rooms) {
+      if (rx < rm.x + rm.w + 2 && rx + rw + 2 > rm.x &&
+          ry < rm.y + rm.h + 2 && ry + rh + 2 > rm.y) { ok = false; break; }
+    }
+    if (!ok) continue;
+
+    rooms.push({ x: rx, y: ry, w: rw, h: rh });
+
+    for (let y = ry; y < ry + rh; y++)
+      for (let x = rx; x < rx + rw; x++) map[y][x] = 0;
+  }
+
+  // Connect rooms with corridors
+  for (let i = 1; i < rooms.length; i++) {
+    const a = rooms[i - 1], b = rooms[i];
+    const ax = Math.floor(a.x + a.w / 2), ay = Math.floor(a.y + a.h / 2);
+    const bx = Math.floor(b.x + b.w / 2), by = Math.floor(b.y + b.h / 2);
+    if (rng.rand() < 0.5) {
+      carveH(map, ax, bx, ay, w, h);
+      carveV(map, ay, by, bx, w, h);
+    } else {
+      carveV(map, ay, by, ax, w, h);
+      carveH(map, ax, bx, by, w, h);
+    }
+  }
+
+  // Place player in first room center
+  const start = rooms[0];
+  const px = Math.floor(start.x + start.w / 2);
+  const py = Math.floor(start.y + start.h / 2);
+
+  // Place exit in last room center
+  const end = rooms[rooms.length - 1];
+  const ex = Math.floor(end.x + end.w / 2);
+  const ey = Math.floor(end.y + end.h / 2);
+  map[ey][ex] = 2;
+
+  // Scatter items (health, treasure)
+  const items = [];
+  for (const rm of rooms.slice(1, -1)) {
+    if (rng.rand() < 0.6) items.push({ x: rm.x + 1 + Math.floor(rng.rand() * rm.w), y: rm.y + 1 + Math.floor(rng.rand() * rm.h), type: 'health' });
+    if (rng.rand() < 0.5) items.push({ x: rm.x + 1 + Math.floor(rng.rand() * rm.w), y: rm.y + 1 + Math.floor(rng.rand() * rm.h), type: 'treasure' });
+  }
+
+  // Scatter enemies
+  const enemies = [];
+  for (const rm of rooms.slice(2)) {
+    if (rng.rand() < 0.7) {
+      enemies.push({
+        x: rm.x + 1 + Math.floor(rng.rand() * rm.w),
+        y: rm.y + 1 + Math.floor(rng.rand() * rm.h),
+        hp: 2,
+        dir: rng.rand() * Math.PI * 2,
+        moveTimer: 0,
+      });
+    }
+  }
+
+  return { map, w, h, rooms, px, py, ex, ey, items, enemies, level: 1 };
+}
+
+function carveH(map, x0, x1, y, w, h) {
+  for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++)
+    if (x >= 0 && x < w && y >= 0 && y < h) map[y][x] = 0;
+}
+function carveV(map, y0, y1, x, w, h) {
+  for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++)
+    if (x >= 0 && x < w && y >= 0 && y < h) map[y][x] = 0;
+}
+
+// ─── Raycaster ────────────────────────────────────────────────────────────────
+const FOV = Math.PI / 3; // 60 degrees
+const HALF_FOV = FOV / 2;
+const NUM_RAYS = 160;
+const MAX_DEPTH = 20;
+const SCALE_X = 1; // chars per ray
+
+class Game {
+  constructor() {
+    this.W = 160; this.H = 50;
+    this.screenEl = document.getElementById('screen');
+    this.msgEl = document.getElementById('msg');
+    this.hpEl = document.getElementById('hp-display');
+    this.fpsEl = document.getElementById('fps-display');
+    this.levelEl = document.getElementById('level-name');
+    this.keys = {};
+    this.running = false;
+    this.overlay = document.getElementById('overlay');
+    this.showMinimap = false;
+    this.level = 1;
+
+    // Pre-allocated buffers
+    this.zBuffer = new Float32Array(NUM_RAYS);
+    this.depthBuffer = new Float32Array(NUM_RAYS);
+
+    window.addEventListener('keydown', e => { this.onKey(e, true); e.preventDefault(); });
+    window.addEventListener('keyup', e => this.onKey(e, false));
+  }
+
+  start() {
+    this.overlay.style.display = 'none';
+    this.player = { x: 3.5, y: 3.5, angle: 0, hp: 6, maxHp: 6, gold: 0 };
+    this.dungeon = generateDungeon(60, 40);
+    this.player.x = this.dungeon.px + 0.5;
+    this.player.y = this.dungeon.py + 0.5;
+    this.running = true;
+    this.lastTime = performance.now();
+    this.fps = 0;
+    this.frameCount = 0;
+    this.fpsTimer = 0;
+    this.msgTimer = 0;
+    this.tick();
+  }
+
+  onKey(e, down) {
+    const map = { 'w': 'w', 'a': 'a', 's': 's', 'd': 'd', 'q': 'q', 'e': 'e', 'f': 'f', 'm': 'm', 'tab': 'tab' };
+    if (map[e.key.toLowerCase()] || e.key === 'Tab') {
+      this.keys[e.key.toLowerCase()] = down;
+      if (down && e.key.toLowerCase() === 'tab') this.newLevel();
+      if (down && e.key.toLowerCase() === 'm') this.showMinimap = !this.showMinimap;
+      if (down && e.key.toLowerCase() === 'f') this.interact();
+    }
+  }
+
+  interact() {
+    const p = this.player;
+    const dun = this.dungeon;
+    const ix = Math.floor(p.x), iy = Math.floor(p.y);
+    for (const item of dun.items) {
+      const d = Math.hypot(item.x - p.x, item.y - p.y);
+      if (d < 1.5) {
+        if (item.type === 'health') { p.hp = Math.min(p.maxHp, p.hp + 2); this.showMsg('+2 HP'); }
+        if (item.type === 'treasure') { p.gold += 10 + Math.floor(Math.random() * 20); this.showMsg(`+${p.gold} Gold`); }
+        dun.items = dun.items.filter(i => i !== item);
+        return;
+      }
+    }
+    // Attack nearest enemy
+    for (const en of dun.enemies) {
+      const d = Math.hypot(en.x - p.x, en.y - p.y);
+      if (d < 2) { en.hp--; this.showMsg(en.hp <= 0 ? 'Enemy Down' : `Hit (${en.hp}HP)`); if (en.hp <= 0) { dun.enemies = dun.enemies.filter(e => e !== en); } return; }
+    }
+  }
+
+  showMsg(text) {
+    this.msgEl.textContent = text;
+    this.msgEl.classList.add('show');
+    this.msgTimer = 2000;
+  }
+
+  newLevel() {
+    this.level++;
+    const oldGold = this.player.gold;
+    const oldHp = this.player.hp;
+    this.dungeon = generateDungeon(60 + this.level * 4, 40 + this.level * 3);
+    this.player.x = this.dungeon.px + 0.5;
+    this.player.y = this.dungeon.py + 0.5;
+    this.player.gold = oldGold;
+    this.player.hp = oldHp;
+    this.levelEl.textContent = `LEVEL ${this.level}`;
+    this.showMsg(`Level ${this.level}`);
+  }
+
+  tick() {
+    if (!this.running) return;
+    const now = performance.now();
+    const dt = Math.min((now - this.lastTime) / 1000, 0.05);
+    this.lastTime = now;
+
+    this.fpsTimer += dt;
+    this.frameCount++;
+    if (this.fpsTimer >= 1) {
+      this.fps = Math.round(this.frameCount / this.fpsTimer);
+      this.fpsEl.textContent = `${this.fps} FPS`;
+      this.fpsTimer = 0; this.frameCount = 0;
+    }
+
+    this.update(dt);
+    this.render();
+    this.updateHp();
+
+    if (this.msgTimer > 0) { this.msgTimer -= dt * 1000; if (this.msgTimer <= 0) this.msgEl.classList.remove('show'); }
+
+    requestAnimationFrame(() => this.tick());
+  }
+
+  update(dt) {
+    const p = this.player;
+    const SPEED = 4, TURN = 2.5;
+    const dun = this.dungeon;
+    const map = dun.map;
+
+    if (this.keys['q']) p.angle -= TURN * dt;
+    if (this.keys['e']) p.angle += TURN * dt;
+
+    let dx = 0, dy = 0;
+    if (this.keys['w']) { dx += Math.cos(p.angle) * SPEED * dt; dy += Math.sin(p.angle) * SPEED * dt; }
+    if (this.keys['s']) { dx -= Math.cos(p.angle) * SPEED * dt; dy -= Math.sin(p.angle) * SPEED * dt; }
+    if (this.keys['a']) { dx += Math.cos(p.angle - Math.PI/2) * SPEED * dt; dy += Math.sin(p.angle - Math.PI/2) * SPEED * dt; }
+    if (this.keys['d']) { dx += Math.cos(p.angle + Math.PI/2) * SPEED * dt; dy += Math.sin(p.angle + Math.PI/2) * SPEED * dt; }
+
+    // Slide collision
+    const nx = p.x + dx, ny = p.y + dy;
+    const r = 0.2;
+    if (map[Math.floor(p.y)][Math.floor(nx + Math.sign(dx) * r)] === 0) p.x = nx; // can't go here
+    if (map[Math.floor(ny)][Math.floor(p.x)] === 0) p.y = ny;
+    // proper sliding
+    const cellX = map[Math.floor(p.y)][Math.floor(nx)] === 0;
+    const cellY = map[Math.floor(ny)][Math.floor(p.x)] === 0;
+    if (cellX) p.x = nx;
+    if (cellY) p.y = ny;
+
+    // Check exit
+    const edx = Math.abs(p.x - dun.ex - 0.5), edy = Math.abs(p.y - dun.ey - 0.5);
+    if (edx < 1 && edy < 1) this.newLevel();
+
+    // Enemy AI
+    for (const en of dun.enemies) {
+      en.moveTimer -= dt;
+      if (en.moveTimer <= 0) {
+        en.moveTimer = 0.8 + Math.random() * 0.5;
+        const adx = p.x - en.x, ady = p.y - en.y;
+        const dist = Math.hypot(adx, ady);
+        if (dist > 0.5 && dist < 10) {
+          const edist = Math.floor(dist);
+          const nmx = en.x + adx / dist * 0.6;
+          const nmy = en.y + ady / dist * 0.6;
+          if (map[Math.floor(nmy)][Math.floor(nmx)] === 0) {
+            en.x = nmx; en.y = nmy;
+          }
+          en.dir = Math.atan2(ady, adx);
+          // Damage player
+          if (dist < 0.8) {
+            p.hp -= 1;
+            this.showMsg(`OUCH! (${p.hp}HP)`);
+            if (p.hp <= 0) { p.hp = p.maxHp; p.x = dun.px + 0.5; p.y = dun.py + 0.5; this.showMsg('You died... respawning'); }
+          }
+        }
+      }
+    }
+  }
+
+  updateHp() {
+    const full = '█', empty = '░';
+    const filled = full.repeat(this.player.hp) + empty.repeat(this.player.maxHp - this.player.hp);
+    this.hpEl.textContent = `HP: ${filled} | 🪙 ${this.player.gold}`;
+  }
+
+  castRay(angle) {
+    const sin = Math.sin(angle), cos = Math.cos(angle);
+    let t = 0.01;
+    const p = this.player;
+    for (let i = 0; i < MAX_DEPTH * 10; i++) {
+      const rx = p.x + cos * t, ry = p.y + sin * t;
+      const mx = Math.floor(rx), my = Math.floor(ry);
+      if (mx < 0 || mx >= this.dungeon.w || my < 0 || my >= this.dungeon.h) return { dist: MAX_DEPTH, cell: 1, mx, my };
+      const cell = this.dungeon.map[my][mx];
+      if (cell !== 0) return { dist: t, cell, mx, my };
+      t += 0.02;
+    }
+    return { dist: MAX_DEPTH, cell: 0 };
+  }
+
+  render() {
+    const W = this.W, H = this.H, dun = this.dungeon, p = this.player;
+    const numRays = NUM_RAYS;
+    const halfH = Math.floor(H / 2);
+    const halfW = Math.floor(W / 2);
+
+    // Build row buffers
+    const rows = [];
+    for (let y = 0; y < H; y++) rows.push(new Array(W).fill(' '));
+
+    // ── Ceiling gradient ─────────────────────────────────────────────────────
+    for (let y = 0; y < halfH; y++) {
+      const ratio = y / halfH;
+      const shade = Math.floor(ratio * 3);
+      for (let x = 0; x < W; x++) rows[y][x] = `<span style="color:${PALETTE.ceil[shade]}">.</span>`;
+    }
+
+    // ── Floor gradient ───────────────────────────────────────────────────────
+    for (let y = halfH; y < H; y++) {
+      const ratio = (y - halfH) / (H - halfH);
+      const shade = Math.floor(ratio * 3);
+      for (let x = 0; x < W; x++) rows[y][x] = `<span style="color:${PALETTE.floor[shade]}">.</span>`;
+    }
+
+    // ── Cast rays ───────────────────────────────────────────────────────────
+    this.zBuffer.fill(MAX_DEPTH);
+    for (let r = 0; r < numRays; r++) {
+      const rayAngle = p.angle - HALF_FOV + (r / numRays) * FOV;
+      const { dist, cell, mx, my } = this.castRay(rayAngle);
+      const adjDist = dist * Math.cos(rayAngle - p.angle); // fish-eye correction
+      this.zBuffer[r] = adjDist;
+
+      // Wall slice height
+      const wallH = Math.min(H * 2, Math.floor(H / adjDist));
+      const wallTop = halfH - Math.floor(wallH / 2);
+      const wallBot = halfH + Math.floor(wallH / 2);
+
+      // Shade index by distance
+      const shadeIdx = Math.min(WALL_LIGHTS.length - 1, Math.floor(adjDist / MAX_DEPTH * WALL_LIGHTS.length));
+      const color = PALETTE.wall[shadeIdx];
+
+      // Pick character based on how far into the strip we are (gives texture)
+      const charIdx = Math.floor((r % CHARS.length));
+      const ch = cell === 2 ? '◊' : cell === 9 ? '▓' : CHARS[charIdx] || '#';
+
+      // Vertical strip of wall
+      for (let y = wallTop; y < wallBot && y < H; y++) {
+        if (y < 0) continue;
+        const localY = (y - wallTop) / (wallBot - wallTop);
+        const sideShade = localY < 0.5 ? 0 : 2; // darker at edges
+        const sIdx = Math.min(shadeIdx + sideShade, PALETTE.wall.length - 1);
+        rows[y][r] = `<span style="color:${PALETTE.wall[sIdx]}">${ch}</span>`;
+      }
+
+      // ── Sprite rendering (items, npcs, enemies) ──────────────────────────
+      this.renderSprites(r, adjDist, rows, H, halfH, W);
+    }
+
+    // ── Draw minimap ───────────────────────────────────────────────────────
+    if (this.showMinimap) {
+      const mSz = 2;
+      const offX = 2, offY = 2;
+      for (const rm of dun.rooms) {
+        for (let dy = 0; dy < rm.h; dy++)
+          for (let dx = 0; dx < rm.w; dx++) {
+            const sy = offY + (rm.y + dy) * mSz;
+            const sx = offX + (rm.x + dx) * mSz;
+            if (sy >= 0 && sy < H && sx >= 0 && sx < W)
+              rows[sy][sx] = `<span style="color:#333"> </span>`;
+          }
+      }
+      // Player dot
+      const py2 = Math.floor(p.y) * mSz + offY;
+      const px2 = Math.floor(p.x) * mSz + offX;
+      if (py2 >= 0 && py2 < H && px2 >= 0 && px2 < W)
+        rows[py2][px2] = `<span style="color:#0ff;text-shadow:0 0 4px #0ff">@</span>`;
+      // Exit
+      const ey2 = dun.ey * mSz + offY, ex2 = dun.ex * mSz + offX;
+      if (ey2 >= 0 && ey2 < H && ex2 >= 0 && ex2 < W)
+        rows[ey2][ex2] = `<span style="color:#0f8">◊</span>`;
+    }
+
+    // ── Build HTML string ──────────────────────────────────────────────────
+    let html = '';
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) html += rows[y][x];
+      html += '\n';
+    }
+    this.screenEl.innerHTML = html;
+  }
+
+  renderSprites(rayIdx, wallDist, rows, H, halfH, W) {
+    const p = this.player;
+    const dun = this.dungeon;
+    const allSprites = [
+      ...dun.items.map(i => ({ ...i, type: i.type === 'treasure' ? 'item' : 'item', char: '♦', color: PALETTE.item })),
+      ...dun.enemies.map(e => ({ ...e, char: '☠', color: PALETTE.enemy })),
+    ];
+
+    for (const sp of allSprites) {
+      const dx = sp.x + 0.5 - p.x;
+      const dy = sp.y + 0.5 - p.y;
+      const distSq = dx * dx + dy * dy;
+      const dist = Math.sqrt(distSq);
+
+      if (dist > MAX_DEPTH || dist < 0.1) continue;
+
+      // Sprite angle relative to player
+      const angle = Math.atan2(dy, dx);
+      let delta = angle - p.angle;
+      while (delta > Math.PI) delta -= 2 * Math.PI;
+      while (delta < -Math.PI) delta += 2 * Math.PI;
+
+      // Is it in this ray's column?
+      const rayWidth = FOV / NUM_RAYS;
+      const spriteAngleRange = Math.atan2(0.3, dist); // apparent size
+      if (Math.abs(delta) > rayWidth / 2 + spriteAngleRange) continue;
+      if (dist >= wallDist) continue; // occluded by wall
+
+      const screenX = Math.floor(((delta + HALF_FOV) / FOV) * W);
+      const spriteH = Math.min(H, Math.floor(H / dist));
+      const spriteW = Math.floor(spriteH * 0.6);
+      const top = halfH - Math.floor(spriteH / 2);
+      const shadeIdx = Math.min(WALL_LIGHTS.length - 1, Math.floor(dist / MAX_DEPTH * WALL_LIGHTS.length));
+
+      for (let dy = 0; dy < spriteH && top + dy < H; dy++) {
+        const row = top + dy;
+        if (row < 0) continue;
+        const char = sp.char;
+        rows[row][screenX] = `<span style="color:${sp.color};text-shadow:0 0 5px ${sp.color}">${char}</span>`;
+      }
+    }
+  }
+}
+
+const game = new Game();
+</script>
+</body>
+</html>
